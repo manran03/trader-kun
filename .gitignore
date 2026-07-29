@@ -1,0 +1,16 @@
+# Data & artifacts
+trading_ml/data/raw/
+trading_ml/data/features/
+trading_ml/data/master.parquet
+trading_ml/models/
+trading_ml/outputs/
+
+# Python
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+venv/
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/

@@ -1,7 +1,6 @@
-# Data & artifacts
+# Keep only master panel in git (via LFS). Rebuild raw/features locally.
 trading_ml/data/raw/
 trading_ml/data/features/
-trading_ml/data/master.parquet
 trading_ml/models/
 trading_ml/outputs/
 

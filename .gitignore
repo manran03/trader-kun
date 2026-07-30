@@ -75,6 +75,10 @@ docs/_build/
 .pybuilder/
 target/
 
+# Market data cache
+data/cache/
+data/diagnostics/regimes/
+
 # Jupyter Notebook
 .ipynb_checkpoints
 

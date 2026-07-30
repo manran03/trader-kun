@@ -1,0 +1,13 @@
+pandas>=2.0
+numpy>=1.24
+yfinance>=0.2
+pyarrow>=14.0
+scikit-learn>=1.3
+matplotlib>=3.7
+ipykernel>=6.0
+# hmmlearn needs MSVC + has no Python 3.14 wheels yet — skip for now.
+# When you wire the real walk-forward HMM (Py 3.11/3.12 recommended):
+#   pip install hmmlearn
+#
+# Full JupyterLab omitted: its labextension paths exceed Windows MAX_PATH
+# unless long paths are enabled. Cursor/VS Code only needs ipykernel.

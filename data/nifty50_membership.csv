@@ -1,0 +1,46 @@
+ticker,member_from,member_to,notes
+# Point-in-time Nifty 50 membership (Yahoo .NS symbols).
+# member_to blank = still a member as of last known review.
+# Semi-annual reconstitutions typically effective end-Mar / end-Sep.
+# This file is a curated liquid subset + documented reconstitution names
+# covering 2024–2026. Extend rows to full Nifty 50 as needed.
+#
+# Core / long-standing members (in index throughout our sample window)
+RELIANCE.NS,2005-01-01,,core
+TCS.NS,2005-02-25,,core
+INFY.NS,1996-01-01,,core
+HDFCBANK.NS,1999-01-01,,core
+ICICIBANK.NS,1999-01-01,,core
+SBIN.NS,1996-01-01,,core
+BHARTIARTL.NS,2003-01-01,,core
+ITC.NS,1996-01-01,,core
+LT.NS,2004-01-01,,core
+KOTAKBANK.NS,2003-01-01,,core
+AXISBANK.NS,2009-03-27,,core
+BAJFINANCE.NS,2017-09-29,,core
+ASIANPAINT.NS,2012-01-01,,core
+MARUTI.NS,2005-01-01,,core
+SUNPHARMA.NS,2004-01-01,,core
+TATAMOTORS.NS,1996-01-01,,core
+TATASTEEL.NS,1996-01-01,,core
+HINDUNILVR.NS,1996-01-01,,core
+NTPC.NS,2007-09-24,,core
+POWERGRID.NS,2008-01-01,,core
+# --- 2024-03-28 reconstitution ---
+UPL.NS,2017-09-29,2024-03-28,exited Mar 2024
+SHRIRAMFIN.NS,2024-03-28,,entered Mar 2024
+# --- 2024-09-30 reconstitution ---
+DIVISLAB.NS,2020-01-01,2024-09-30,exited Sep 2024
+LTIM.NS,2023-07-13,2024-09-30,exited Sep 2024
+BEL.NS,2024-09-30,,entered Sep 2024
+TRENT.NS,2024-09-30,,entered Sep 2024
+# --- 2025-03-28 reconstitution ---
+BPCL.NS,2017-09-29,2025-03-28,exited Mar 2025
+BRITANNIA.NS,2019-01-01,2025-03-28,exited Mar 2025
+JIOFIN.NS,2025-03-28,,entered Mar 2025
+ETERNAL.NS,2025-03-28,,entered Mar 2025 Zomato/Eternal
+# --- 2025-09-30 reconstitution ---
+HEROMOTOCO.NS,1996-01-01,2025-09-30,exited Sep 2025
+INDUSINDBK.NS,2013-01-01,2025-09-30,exited Sep 2025
+INDIGO.NS,2025-09-30,,entered Sep 2025 InterGlobe
+MAXHEALTH.NS,2025-09-30,,entered Sep 2025

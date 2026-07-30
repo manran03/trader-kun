@@ -1,0 +1,81 @@
+Here's a step-by-step notebook plan, structured so leakage gets caught by design rather than by luck.
+
+## 1. Environment & Data Ingestion
+- Separate cells: `data_fetch.py`-equivalent cell (Kite/Yahoo pull) → raw cache to disk (parquet/csv) → never re-fetch mid-session, so your backtest is reproducible.
+- Store data with **as-of timestamps**, not just dates. If using daily bars, be explicit that a bar dated `T` represents info only available *after* market close on `T`.
+
+## 2. Corporate Action & Universe Integrity Check
+- Before any signal work, verify each ticker's price series for split/dividend adjustment jumps (sudden >20% overnight moves with no news = likely bad adjustment).
+- Build your Nifty 50/100 universe **as it existed historically**, not today's constituent list applied backward — using today's index list on old dates is a classic survivorship leak.
+- Log any delisted/renamed tickers you're excluding and why.
+
+## 3. Feature/Signal Construction — the leakage danger zone
+This is where most look-ahead bugs hide. Concrete rules:
+- Every indicator (EMA, ADX, ATR) must be computed using **only `.rolling()` / `.ewm()` windows that end at or before row `T`** — never centered windows, never `.shift(-1)`.
+- After computing every feature, add an explicit assertion cell:
+```python
+# Sanity check: no feature should use future data
+for col in feature_cols:
+    assert df[col].equals(df[col].shift(0))  # placeholder pattern
+# Better: recompute each feature on a truncated series ending at T,
+# compare to the full-series value at T — they must match exactly.
+```
+  Concretely: pick 5 random dates, recompute each indicator using data *only up to that date*, and diff against your full-history computed value. Any mismatch = leakage.
+- Regime label (HMM output) is a common leak source — HMMs are often fit on the *full* series. You must **refit the HMM on an expanding/rolling window up to each point in time**, not fit once on the whole history and apply backward.
+
+## 4. Signal → Trade Generation
+- Entry signal computed on bar `T` close → **trade executes at `T+1` open** (or better, `T+1` open + realistic slippage), never at `T` close. This single rule prevents the most common false-positive backtest result.
+- Explicitly separate "signal date" and "execution date" columns in your trade log — never conflate them.
+
+## 5. Train/Validation Split (if any parameter tuning happens, e.g. EMA lengths, ADX threshold)
+- Even for a rule-based strategy, if you tune parameters at all, use **walk-forward splits**: e.g., fit/tune on months 1–6, test on 7–9, roll forward, repeat. Never tune on the full 18 months and then "backtest" on the same 18 months — that's leakage via parameter selection, not just data.
+- Keep a final untouched holdout (e.g., last 2–3 months) never touched during any tuning — only run once, at the end.
+
+## 6. Cost & Execution Model
+- Apply brokerage + STT + slippage **at execution price**, not signal price.
+- Model slippage as a function of ATR or bid-ask proxy, not a flat assumption — flat slippage tends to understate cost on volatile names.
+- Cap position size by realistic liquidity (e.g., don't assume you can fill more than X% of average daily volume).
+
+## 7. Backtest Engine Structure
+- Use an **event-driven loop** (bar-by-bar), not vectorized whole-series computation for the final validation run. Vectorized backtests are faster but are exactly where accidental future-peeking creeps in (e.g., `df['signal'].shift(-1)` typos). Vectorize for early iteration speed, but always confirm final numbers with an event-driven replay.
+- At each bar, the engine should only "see" a truncated DataFrame up to that bar — architecturally enforce this by passing `df.loc[:T]` into your signal function rather than the full `df`, even if it's slower. This makes leakage structurally impossible rather than something you have to remember to avoid.
+
+## 8. Output Decomposition (per your requirement)
+Every backtest run should output, not just net P&L:
+```python
+results = {
+    'gross_return': ...,      # signal return before any costs
+    'cost_drag': ...,         # brokerage + STT + slippage total
+    'net_return': ...,
+    'hit_rate': ...,
+    'avg_win': ...,
+    'avg_loss': ...,
+    'num_trades': ...,
+    'max_drawdown': ...,
+    'sharpe_net': ...,
+}
+```
+
+## 9. Baseline Comparison
+- Same notebook, same cost model, same window: run buy-and-hold Nifty 50 through the identical event-driven engine (not a separate shortcut calculation) — this guarantees an apples-to-apples comparison.
+
+## 10. Final Sanity Pass
+- Randomly sample 5–10 individual trades from the trade log and manually trace them: signal date → indicator values at that date → execution date/price → exit → P&L. If any trade's logic doesn't hold up on manual inspection, stop and fix before trusting aggregate numbers.
+
+---
+
+**Notebook structure (suggested cell order):**
+1. Imports & config
+2. Data fetch/cache + universe construction (point-in-time)
+3. Corporate action / data quality checks
+4. Feature engineering (with leakage-assertion cell)
+5. Regime filter (walk-forward HMM fit)
+6. Signal generation (T close → T+1 execution)
+7. Event-driven backtest engine
+8. Cost model
+9. Results decomposition (gross/cost/net)
+10. Baseline comparison (buy-and-hold)
+11. Manual trade trace / spot-check
+12. Walk-forward parameter validation (if tuning any thresholds)
+
+Want me to actually scaffold this as a starter `.ipynb` with the event-driven engine and leakage-assertion checks stubbed in?

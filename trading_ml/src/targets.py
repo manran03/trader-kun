@@ -1,4 +1,4 @@
-"""Target variable construction — 21-day excess return over Nifty."""
+"""Target variable construction — max 14d High upside excess over Nifty."""
 
 from __future__ import annotations
 
@@ -20,28 +20,30 @@ def compute_targets(
 ) -> pd.DataFrame:
     """
     Attach primary + secondary targets.
-    Features at t use data ≤ t; targets look forward to t+horizon.
-    Last `horizon` rows get NaN targets (caller may drop).
+
+    Primary `target`:
+      max(High[t+1..t+horizon]) / Close[t] - 1  −  Nifty close return over horizon
+
+    Features at t use data ≤ t; targets look forward through t+horizon.
+    Last `horizon` rows get NaN targets (dropped).
     """
     horizon = horizon or settings.TARGET_HORIZON
     out = df.copy()
     close = out["Close"]
 
-    out["fwd_return_21d"] = close.shift(-horizon) / close - 1
-    nifty_fwd = nifty_close.shift(-horizon) / nifty_close - 1
-    nifty_fwd = nifty_fwd.reindex(out.index)
-    out["target"] = out["fwd_return_21d"] - nifty_fwd
+    nifty_fwd = (nifty_close.shift(-horizon) / nifty_close - 1).reindex(out.index)
 
-    # Max high over next horizon days / current close - 1
-    # rolling max of future highs: shift(-horizon) then rolling(horizon).max on reversed logic
-    future_max_high = (
-        out["High"].iloc[::-1].rolling(horizon, min_periods=horizon).max().iloc[::-1].shift(-1)
-    )
-    # Alternative clearer: for each t, max(High[t+1 : t+horizon])
-    # Using shift(-k) over k=1..horizon
+    # Endpoint close return (secondary diagnostic)
+    out["fwd_return_14d"] = close.shift(-horizon) / close - 1
+    out["fwd_excess_14d"] = out["fwd_return_14d"] - nifty_fwd
+
+    # Max High over the next `horizon` trading sessions
     highs = [out["High"].shift(-k) for k in range(1, horizon + 1)]
     future_max = pd.concat(highs, axis=1).max(axis=1)
     out["target_max_gain"] = future_max / close - 1
+
+    # Primary: path max upside minus Nifty endpoint return (relative ranking)
+    out["target"] = out["target_max_gain"] - nifty_fwd
 
     out["target_binary"] = (out["target"] > settings.BINARY_EXCESS_THRESHOLD).astype("float")
     out["target_5d"] = close.shift(-5) / close - 1

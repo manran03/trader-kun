@@ -8,7 +8,7 @@ Build a machine learning system that:
 1. Downloads 25 years of OHLCV data for 500–1000 NSE stocks + major indexes
 2. Engineers 150+ features per stock per day
 3. Trains an ensemble model (LGBM + RF) using expanding walk-forward validation
-4. Produces a daily ranked list of stocks with highest predicted 21-day excess return over Nifty
+4. Produces a daily ranked list of stocks with highest predicted 14-day max-High upside excess over Nifty
 
 ---
 
@@ -371,34 +371,36 @@ NSE F&O expiry is last Thursday of month — add `days_to_expiry` feature.
 
 ### Primary Target
 
-**21-day excess return over Nifty 50 (regression)**
+**14-day max-High upside excess over Nifty 50 (regression)** — `TARGET_HORIZON = 14`
 
 ```python
-def compute_targets(df, nifty_df):
-    # Forward 21-day close return
-    df["fwd_return_21d"] = df["Close"].shift(-21) / df["Close"] - 1
+def compute_targets(df, nifty_close, horizon=14):
+    # Nifty endpoint return over the same horizon
+    nifty_fwd = nifty_close.shift(-horizon) / nifty_close - 1
 
-    # Nifty forward return (same window)
-    nifty["fwd_return_21d"] = nifty["Close"].shift(-21) / nifty["Close"] - 1
+    # Max High over next `horizon` trading sessions
+    highs = [df["High"].shift(-k) for k in range(1, horizon + 1)]
+    df["target_max_gain"] = pd.concat(highs, axis=1).max(axis=1) / df["Close"] - 1
 
-    # Alpha = stock return - market return
-    df["target"] = df["fwd_return_21d"] - nifty["fwd_return_21d"]
+    # Primary: path max upside − Nifty 14d close return (relative ranking)
+    df["target"] = df["target_max_gain"] - nifty_fwd.reindex(df.index)
 
-    # Drop last 21 rows (future not available)
-    df = df.iloc[:-21]
+    # Drop last `horizon` rows (future not available)
+    df = df.iloc[:-horizon]
     return df
 ```
 
 ### Secondary Targets (compute, store, use later for analysis)
 
 ```python
-df["target_binary"]    = (df["target"] > 0.03).astype(int)   # beat Nifty by >3%
-df["target_max_gain"]  = df["High"].rolling(21).max().shift(-21) / df["Close"] - 1
+df["fwd_return_14d"]   = df["Close"].shift(-14) / df["Close"] - 1   # endpoint close return
+df["fwd_excess_14d"]   = df["fwd_return_14d"] - nifty_fwd           # endpoint excess
+df["target_binary"]    = (df["target"] > 0.03).astype(int)          # primary > 3%
 df["target_5d"]        = df["Close"].shift(-5)  / df["Close"] - 1
 df["target_10d"]       = df["Close"].shift(-10) / df["Close"] - 1
 ```
 
-**Use `target` (continuous excess return) as primary for regression. Can switch to binary for classification experiments later.**
+**Use `target` (max-High upside − Nifty) as primary for regression.** Endpoint excess (`fwd_excess_14d`) is kept for diagnostics. Can switch to binary for classification experiments later.
 
 ---
 
@@ -446,7 +448,7 @@ Train: 2001-01-01 → 2023-12-31  |  Val: 2024-01-01 → 2024-12-31
 
 - Minimum training data required: 2 years (skip early folds if less data)
 - Step size: 1 year (can tune to 6 months for more folds)
-- Gap between train end and val start: **21 days** (to avoid leakage from target window)
+- Gap between train end and val start: **≥14 trading days** (purge matches `TARGET_HORIZON`; enforced in trading-day space, not calendar days)
 
 ### Models per Fold
 
@@ -556,7 +558,7 @@ For any given date (live or backtest):
 1. Load latest fold model (the most recently trained fold before that date)
 2. Compute features for all stocks on that date
 3. Generate prediction scores
-4. Rank stocks by predicted excess return
+4. Rank stocks by predicted max-High upside excess (14d)
 5. Output: top N stocks with scores
 
 ```python
@@ -586,10 +588,11 @@ def predict_date(date, master_df, models_dir):
 ### Logic
 
 ```
-For each week (or month):
+For each week (Friday rebalance):
   1. Get model predictions for that date
-  2. Buy top-N ranked stocks (e.g., top 10 or top 20)
-  3. Hold for 21 days (or until exit signal)
+  2. Buy top-N ranked stocks (e.g., top 10)
+  3. Exit via rank_atr (ATR stop + rank drop + max hold 21d)
+     or fixed_hold baseline (14d, aligned with label horizon)
   4. Apply realistic costs: 0.1% brokerage each way + STT + slippage
   5. Track portfolio vs Nifty 50 benchmark
 ```
@@ -639,12 +642,12 @@ For each week (or month):
 
 ## Key Rules / Non-Negotiables
 
-1. **No lookahead leakage** — features at time `t` can only use data up to `t`. Targets use `t+1` to `t+21`.
+1. **No lookahead leakage** — features at time `t` can only use data up to `t`. Targets use `t+1` to `t+14` (Highs / Nifty).
 2. **No shuffle in train/val split** — always time-ordered.
-3. **21-day gap** between train end and val start (target window buffer).
+3. **≥14 trading-day purge** between train end and val start (matches `TARGET_HORIZON`).
 4. **PIT universe** — per date, only stocks in their eligible tier are included.
 5. **Percentage, not absolute** — all price-derived features normalized.
-6. **Target is excess return** (vs Nifty), not raw return.
+6. **Target is max-High upside excess vs Nifty**, not raw absolute return.
 7. **Save all fold models** — never retrain from scratch, accumulate.
 
 ---

@@ -81,7 +81,8 @@ CROSS_SECTIONAL_RANK_COLS = ["return_5d", "return_21d", "rsi_14", "adx", "hvol_2
 # ---------------------------------------------------------------------------
 # Targets
 # ---------------------------------------------------------------------------
-TARGET_HORIZON = 21
+# Primary label look-ahead (trading sessions): max High upside − Nifty return
+TARGET_HORIZON = 14
 BINARY_EXCESS_THRESHOLD = 0.03
 
 # ---------------------------------------------------------------------------
@@ -90,13 +91,13 @@ BINARY_EXCESS_THRESHOLD = 0.03
 TRAIN_MIN_YEARS = 2
 WF_START_YEAR = 2003
 WF_END_YEAR = 2025  # last val year inclusive if data exists
-PURGE_GAP_DAYS = 21  # must be >= TARGET_HORIZON (label look-ahead)
+PURGE_GAP_DAYS = 14  # must be >= TARGET_HORIZON (label look-ahead, trading days)
 SAMPLE_DECAY_RATE = 0.0005
 
 # ---------------------------------------------------------------------------
 # Holdout evaluation (no leakage)
 # Knowledge cutoff: model may only use labels fully known by this date.
-# A row on date t has a 21-trading-day label ready on label_ready_date;
+# A row on date t has a TARGET_HORIZON-trading-day label ready on label_ready_date;
 # training keeps only rows with label_ready_date <= HOLDOUT_AS_OF.
 # Test predictions use features from HOLDOUT_TEST_START..HOLDOUT_TEST_END
 # but NEVER for fitting / early-stopping.
@@ -149,7 +150,9 @@ NON_FEATURE_COLS = {
     "target_max_gain",
     "target_5d",
     "target_10d",
-    "fwd_return_21d",
+    "fwd_return_14d",
+    "fwd_excess_14d",
+    "fwd_return_21d",  # legacy column name if old master still present
     "Open",
     "High",
     "Low",
@@ -164,8 +167,8 @@ TOP_N = 10
 # "rank_atr" = weekly top-N rebalance + ATR stop + max hold (default)
 # "fixed_hold" = classic fixed HOLD_DAYS calendar exit (baseline A/B)
 EXIT_MODE = "rank_atr"
-HOLD_DAYS = 21  # used only when EXIT_MODE == "fixed_hold"
-MAX_HOLD_DAYS = 42  # zombie force-exit for rank_atr
+HOLD_DAYS = 14  # used only when EXIT_MODE == "fixed_hold" (aligns with label horizon)
+MAX_HOLD_DAYS = 21  # zombie force-exit for rank_atr
 ATR_STOP_MULT = 2.0  # exit if close <= entry * (1 - ATR_STOP_MULT * atr_14)
 ATR_COL = "atr_14"  # normalized ATR (ATR/Close) from feature store
 REBALANCE_FREQ = "W-FRI"  # weekly on Friday

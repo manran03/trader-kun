@@ -30,7 +30,7 @@ def load_master(path: Path | None = None) -> pd.DataFrame:
 
 def add_label_ready_date(master: pd.DataFrame, horizon: int | None = None) -> pd.DataFrame:
     """
-    For each row on date t, the 21-day forward target uses the close horizon
+    For each row on date t, the forward target uses prices through horizon
     trading days later. label_ready_date is that future date — the first day
     the label is fully known (no peek beyond it).
     """
@@ -40,17 +40,43 @@ def add_label_ready_date(master: pd.DataFrame, horizon: int | None = None) -> pd
     return out
 
 
+def purge_train_feat_end(
+    trading_dates: pd.DatetimeIndex | pd.Series | np.ndarray,
+    val_start: pd.Timestamp,
+    horizon: int | None = None,
+) -> pd.Timestamp:
+    """
+    Last allowed train feature date so the forward label window ends strictly
+    before val_start (horizon trading sessions, not calendar days).
+    """
+    horizon = horizon if horizon is not None else settings.TARGET_HORIZON
+    dates = pd.DatetimeIndex(pd.to_datetime(trading_dates)).unique().sort_values()
+    before = dates[dates < pd.Timestamp(val_start)]
+    if len(before) == 0:
+        return pd.Timestamp(val_start) - pd.Timedelta(days=1)
+    # Need ≥ horizon sessions between last train date and val_start
+    if len(before) <= horizon:
+        return pd.Timestamp(before[0]) - pd.Timedelta(days=1)
+    return pd.Timestamp(before[-(horizon + 1)])
+
+
 def make_folds(
     start_year: int | None = None,
     end_year: int | None = None,
 ) -> list[dict]:
-    """Expanding-window yearly folds with purge gap after train_end."""
+    """Expanding-window yearly folds with purge gap after train_end.
+
+    Year-boundary val_start uses a calendar buffer ≈ 1.5× trading horizon;
+    train_fold further tightens train_end with trading-day purge.
+    """
     start_year = start_year or settings.WF_START_YEAR
     end_year = end_year or settings.WF_END_YEAR
+    # ~1.5 calendar days per trading session so year-fold gap is not short
+    calendar_buffer = int(settings.PURGE_GAP_DAYS * 1.5) + 1
     folds = []
     for val_year in range(start_year, end_year + 1):
         train_end = pd.Timestamp(f"{val_year - 1}-12-31")
-        val_start = train_end + pd.Timedelta(days=settings.PURGE_GAP_DAYS + 1)
+        val_start = train_end + pd.Timedelta(days=calendar_buffer)
         year_start = pd.Timestamp(f"{val_year}-01-01")
         if val_start < year_start:
             val_start = year_start
@@ -150,7 +176,9 @@ def _save_fold(
 
 
 def train_fold(master: pd.DataFrame, fold: dict, feat_cols: list[str]) -> dict:
-    train_mask = (master["date"] >= fold["train_start"]) & (master["date"] <= fold["train_end"])
+    safe_train_end = purge_train_feat_end(master["date"], fold["val_start"])
+    train_end = min(pd.Timestamp(fold["train_end"]), safe_train_end)
+    train_mask = (master["date"] >= fold["train_start"]) & (master["date"] <= train_end)
     val_mask = (master["date"] >= fold["val_start"]) & (master["date"] <= fold["val_end"])
 
     train = master.loc[train_mask].dropna(subset=["target"] + feat_cols)
@@ -164,7 +192,7 @@ def train_fold(master: pd.DataFrame, fold: dict, feat_cols: list[str]) -> dict:
     y_train = train["target"].to_numpy()
     X_val = val[feat_cols]
     y_val = val["target"].to_numpy()
-    weights = _sample_weights(train["date"], fold["train_end"])
+    weights = _sample_weights(train["date"], train_end)
 
     lgbm, rf = _fit_models(X_train, y_train, weights, X_val, y_val)
     pred = ensemble_predict(lgbm.predict(X_val), rf.predict(X_val))
@@ -175,7 +203,7 @@ def train_fold(master: pd.DataFrame, fold: dict, feat_cols: list[str]) -> dict:
     fold_dir = settings.MODELS_DIR / fold["name"]
     meta = {
         "train_start": str(fold["train_start"].date()),
-        "train_end": str(fold["train_end"].date()),
+        "train_end": str(train_end.date()),
         "val_start": str(fold["val_start"].date()),
         "val_end": str(fold["val_end"].date()),
         "val_rmse": rmse,
@@ -185,6 +213,8 @@ def train_fold(master: pd.DataFrame, fold: dict, feat_cols: list[str]) -> dict:
         "n_val": int(len(val)),
         "n_features": len(feat_cols),
         "ensemble_weights": settings.ENSEMBLE_WEIGHTS,
+        "target_horizon": settings.TARGET_HORIZON,
+        "purge_gap_trading_days": settings.PURGE_GAP_DAYS,
         "mode": "walk_forward",
     }
     _save_fold(fold_dir, lgbm, rf, feat_cols, meta)
@@ -240,11 +270,11 @@ def train_as_of(
     Train a single production model using only labels fully known by `as_of`.
 
     Leakage rules enforced:
-    1. Keep rows where label_ready_date <= as_of (21d forward prices ≤ as_of).
+    1. Keep rows where label_ready_date <= as_of (forward prices ≤ as_of).
     2. Early-stopping validation is carved from the *train era only*
        (never from a future holdout/test window).
-    3. Purge gap (≥ TARGET_HORIZON) between internal-train and internal-val
-       feature dates so labels do not overlap the val feature window.
+    3. Purge gap (≥ TARGET_HORIZON trading days) between internal-train and
+       internal-val feature dates so labels do not overlap the val window.
     """
     settings.ensure_dirs()
     as_of = pd.Timestamp(as_of)
@@ -271,8 +301,8 @@ def train_as_of(
     # Internal val = last internal_val_days of feature dates within eligible
     max_feat_date = eligible["date"].max()
     val_start = max_feat_date - pd.Timedelta(days=internal_val_days)
-    # Purge: train feature dates must end purge_gap before val_start
-    train_feat_end = val_start - pd.Timedelta(days=settings.PURGE_GAP_DAYS + 1)
+    # Purge: train feature dates must end ≥ horizon trading days before val_start
+    train_feat_end = purge_train_feat_end(eligible["date"], val_start)
 
     train = eligible[eligible["date"] <= train_feat_end]
     val = eligible[(eligible["date"] >= val_start) & (eligible["date"] <= max_feat_date)]
@@ -285,8 +315,8 @@ def train_as_of(
             len(val),
         )
         dates = np.sort(eligible["date"].unique())
-        cut = dates[int(len(dates) * 0.9)]
-        train_feat_end = cut - pd.Timedelta(days=settings.PURGE_GAP_DAYS + 1)
+        cut = pd.Timestamp(dates[int(len(dates) * 0.9)])
+        train_feat_end = purge_train_feat_end(eligible["date"], cut)
         train = eligible[eligible["date"] <= train_feat_end]
         val = eligible[eligible["date"] >= cut]
 

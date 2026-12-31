@@ -3,23 +3,26 @@
 from __future__ import annotations
 
 import logging
+from functools import lru_cache
 from pathlib import Path
 
 import joblib
 import pandas as pd
 
 from config.settings import settings
-from src.train import load_master
-from src.utils import ensemble_predict, get_latest_fold, load_json
+from src.train import load_master, predict_models
+from src.utils import feature_matrix, get_latest_fold, load_json
 
 logger = logging.getLogger(__name__)
 
 
-def _feature_list() -> list[str]:
-    path = settings.MODELS_DIR / "feature_list.json"
-    if path.exists():
-        return load_json(path)["features"]
-    raise FileNotFoundError("feature_list.json missing — train first")
+@lru_cache(maxsize=2)
+def _load_fold(fold: Path, mtime: float):  # mtime reloads a retrained fold
+    meta = load_json(fold / "meta.json")
+    if meta.get("label_version") != settings.LABEL_VERSION:
+        raise ValueError(f"{fold.name} was trained on a different label version; retrain it")
+    spec = load_json(fold / "features.json")
+    return joblib.load(fold / "lgbm.pkl"), joblib.load(fold / "rf.pkl"), spec, meta
 
 
 def predict_date(
@@ -28,32 +31,37 @@ def predict_date(
     models_dir: Path | None = None,
     fold_dir: Path | None = None,
 ) -> pd.DataFrame:
+    """Rank every eligible stock on exactly `date`. Never substitutes another date."""
     date = pd.Timestamp(date)
     master_df = master_df if master_df is not None else load_master()
     fold = Path(fold_dir) if fold_dir is not None else get_latest_fold(date, models_dir)
     if fold is None:
-        raise RuntimeError(f"No trained fold available before {date.date()}")
+        raise RuntimeError(f"No current-label model with a cutoff before {date.date()}")
+    lgbm, rf, spec, meta = _load_fold(fold, (fold / "meta.json").stat().st_mtime)
+    if pd.Timestamp(meta["knowledge_cutoff"]) >= date:
+        raise ValueError(
+            f"{fold.name} used data up to {meta['knowledge_cutoff']}; it cannot score {date.date()}"
+        )
 
-    lgbm = joblib.load(fold / "lgbm.pkl")
-    rf = joblib.load(fold / "rf.pkl")
-    feat_cols = _feature_list()
-
-    day = master_df[master_df["date"] == date].copy()
+    day = master_df[master_df["date"] == date]
     if day.empty:
-        # nearest available trading day ≤ date
-        available = master_df.loc[master_df["date"] <= date, "date"]
-        if available.empty:
-            raise ValueError(f"No master rows on/before {date.date()}")
-        date = available.max()
-        day = master_df[master_df["date"] == date].copy()
+        last = master_df["date"].max().date()
+        raise ValueError(f"No data for {date.date()} (not a session? data ends {last})")
+    if len(day) < settings.MIN_CROSS_SECTION:
+        raise ValueError(
+            f"only {len(day)} eligible stocks on {date.date()}; "
+            f"need at least {settings.MIN_CROSS_SECTION}"
+        )
+    empty = feature_matrix(day, spec["features"]).isna().all()
+    if empty.mean() > settings.MAX_EMPTY_FEATURE_FRAC:
+        raise ValueError(
+            f"{empty.sum()} features have no data on {date.date()}, "
+            f"e.g. {list(empty[empty].index[:5])}"
+        )
+    if empty.any():
+        logger.warning("no data on %s for features: %s", date.date(), list(empty[empty].index))
 
-    X = day.reindex(columns=feat_cols)
-    # fill residual NaNs with column median from the day panel
-    X = X.fillna(X.median(numeric_only=True)).fillna(0.0)
-
-    pred_lgbm = lgbm.predict(X)
-    pred_rf = rf.predict(X)
-    pred = ensemble_predict(pred_lgbm, pred_rf)
+    pred = predict_models(day, lgbm, rf, spec["features"], spec["medians"])
 
     result = day[["ticker", "sector"]].copy() if "sector" in day.columns else day[["ticker"]].copy()
     result["date"] = date
@@ -76,12 +84,9 @@ def predict_range(
     dates = sorted(master_df.loc[(master_df["date"] >= start_ts) & (master_df["date"] <= end_ts), "date"].unique())
     frames = []
     for d in dates:
-        try:
-            frames.append(predict_date(d, master_df=master_df, fold_dir=fold_dir))
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("predict skip %s: %s", d, exc)
+        frames.append(predict_date(d, master_df=master_df, fold_dir=fold_dir))
     if not frames:
-        return pd.DataFrame()
+        raise ValueError(f"no sessions between {start_ts.date()} and {end_ts.date()}")
     out = pd.concat(frames, ignore_index=True)
     if save:
         settings.PREDICTIONS_DIR.mkdir(parents=True, exist_ok=True)

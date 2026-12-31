@@ -9,5 +9,6 @@ pyarrow>=14.0
 matplotlib>=3.7
 seaborn>=0.13
 jupyter>=1.0
+pytest>=8.0
 # pandas-ta / shap need numba which does not support Python 3.14 yet;
 # indicators are implemented in trading_ml/src/indicators.py instead.

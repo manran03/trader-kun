@@ -1,0 +1,2 @@
+effective_from,stt_buy,stt_sell,stamp_buy,exchange,sebi,gst,note
+2026-12-01,0.001,0.001,0.00015,0.0000307,0.000001,0.18,"Fractions of trade value (gst: of brokerage+exchange+sebi). NSE delivery rates on zerodha.com/charges as read on this date - an observation date, NOT the legal effective date. Add earlier rows from official circulars before using COST_MODE=dated."

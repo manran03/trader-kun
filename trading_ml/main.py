@@ -27,21 +27,21 @@ def _setup_logging(verbose: bool) -> None:
 def cmd_download(args: argparse.Namespace) -> None:
     from src.download import download_all
 
-    stats = download_all(force=args.force)
+    stats = download_all(force=not args.cached)
     print(stats)
 
 
 def cmd_features(args: argparse.Namespace) -> None:
     from src.features import build_all_features
 
-    n = build_all_features(force=args.force)
+    n = build_all_features(force=not args.cached)
     print(f"features written: {n}")
 
 
 def cmd_targets(args: argparse.Namespace) -> None:
     from src.targets import attach_targets_to_features
 
-    n = attach_targets_to_features(force=args.force)
+    n = attach_targets_to_features()
     print(f"targets attached: {n}")
 
 
@@ -69,6 +69,7 @@ def cmd_holdout(args: argparse.Namespace) -> None:
         test_start=args.test_start,
         test_end=args.test_end,
         run_bt=not args.no_backtest,
+        allow_reserved=args.allow_reserved_holdout,
     )
     print("train meta:", result["train"]["meta"])
     print("test IC:", result["test_ic"])
@@ -85,20 +86,30 @@ def cmd_retrain(args: argparse.Namespace) -> None:
     from src.train import train_as_of
 
     as_of = args.as_of or str(pd.Timestamp.today().normalize().date())
-    result = train_as_of(as_of)
+    result = train_as_of(as_of, allow_reserved=args.allow_reserved_holdout)
     print(result["meta"])
 
 
 def cmd_predict(args: argparse.Namespace) -> None:
+    import pandas as pd
     from src.predict import predict_date, predict_range
     from src.train import load_master
 
     master = load_master()
-    if args.start and args.end:
+    if bool(args.start) != bool(args.end):
+        raise ValueError("pass both --start and --end, or neither")
+    if args.start:
         out = predict_range(args.start, args.end, master_df=master, save=True)
         print(out.groupby("date").head(5))
     else:
-        date = args.date or str(master["date"].max().date())
+        latest = master["date"].max()
+        age = (pd.Timestamp.today().normalize() - latest).days
+        if not args.date and age > settings.MAX_DATA_AGE_DAYS:
+            raise ValueError(
+                f"newest data is {latest.date()} ({age} days old). Run download, features, "
+                "targets and master, or pass --date for a historical ranking."
+            )
+        date = args.date or str(latest.date())
         out = predict_date(date, master_df=master)
         settings.PREDICTIONS_DIR.mkdir(parents=True, exist_ok=True)
         out.to_csv(settings.PREDICTIONS_DIR / f"preds_{date}.csv", index=False)
@@ -108,13 +119,22 @@ def cmd_predict(args: argparse.Namespace) -> None:
 def cmd_backtest(args: argparse.Namespace) -> None:
     from src.backtest import run_backtest
 
-    result = run_backtest(
-        start=args.start,
-        end=args.end,
-        top_n=args.top,
-        exit_mode=args.exit_mode,
-    )
-    print(result["metrics"])
+    for capital in args.capital or [settings.INITIAL_CAPITAL]:
+        for mult in args.cost_mult or [1.0]:
+            result = run_backtest(
+                start=args.start,
+                end=args.end,
+                top_n=args.top,
+                exit_mode=args.exit_mode,
+                capital=capital,
+                cost_multiplier=mult,
+                rebalance=args.rebalance,
+                cost_mode=args.cost_mode,
+                stale_policy=args.stale_policy,
+                max_hold_sessions=args.max_hold_sessions,
+                allow_reserved=args.allow_reserved_holdout,
+            )
+            print(result["metrics"])
 
 
 def cmd_all(args: argparse.Namespace) -> None:
@@ -125,15 +145,22 @@ def cmd_all(args: argparse.Namespace) -> None:
     cmd_targets(args)
     cmd_master(args)
     cmd_train(args)
-    # predict latest + backtest last few years if data allows
+    # Backtest up to 3 recent years, stopping before the reserved holdout.
+    # Live ranking is separate: `retrain`, then `predict`.
     from src.train import load_master
 
-    master = load_master()
-    end = str(master["date"].max().date())
-    start = str((master["date"].max() - pd.DateOffset(years=3)).date())
-    args.start, args.end, args.date, args.top = start, end, None, settings.TOP_N
-    cmd_predict(args)
-    cmd_backtest(args)
+    reserved = pd.Timestamp(settings.RESERVED_HOLDOUT_START)
+    end = min(load_master()["date"].max(), reserved - pd.Timedelta(days=1))
+    argv = ["backtest", "--start", str((end - pd.DateOffset(years=3)).date())]
+    cmd_backtest(build_parser().parse_args([*argv, "--end", str(end.date())]))
+
+
+def _add_reserved_flag(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--allow-reserved-holdout",
+        action="store_true",
+        help=f"Use outcomes from {settings.RESERVED_HOLDOUT_START} on (one-shot: freeze rules first)",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -142,15 +169,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     d = sub.add_parser("download", help="Download Yahoo OHLCV")
-    d.add_argument("--force", action="store_true")
+    d.add_argument("--cached", action="store_true", help="Keep existing files (resume a download)")
     d.set_defaults(func=cmd_download)
 
     f = sub.add_parser("features", help="Build feature parquets")
-    f.add_argument("--force", action="store_true")
+    f.add_argument("--cached", action="store_true", help="Keep existing feature files")
     f.set_defaults(func=cmd_features)
 
     t = sub.add_parser("targets", help="Attach forward targets")
-    t.add_argument("--force", action="store_true")
     t.set_defaults(func=cmd_targets)
 
     m = sub.add_parser("master", help="Build master panel")
@@ -167,6 +193,7 @@ def build_parser() -> argparse.ArgumentParser:
     ho.add_argument("--test-start", default=None)
     ho.add_argument("--test-end", default=None)
     ho.add_argument("--no-backtest", action="store_true")
+    _add_reserved_flag(ho)
     ho.set_defaults(func=cmd_holdout)
 
     rt = sub.add_parser(
@@ -176,8 +203,9 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument(
         "--as-of",
         default=None,
-        help="Knowledge cutoff YYYY-MM-DD (default: today). Enforces 21d label purge.",
+        help="Knowledge cutoff YYYY-MM-DD (default: today). Uses only labels known by then.",
     )
+    _add_reserved_flag(rt)
     rt.set_defaults(func=cmd_retrain)
 
     pr = sub.add_parser("predict", help="Rank stocks for a date or range")
@@ -187,7 +215,7 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--top", type=int, default=20)
     pr.set_defaults(func=cmd_predict)
 
-    bt = sub.add_parser("backtest", help="Weekly top-N backtest")
+    bt = sub.add_parser("backtest", help="Top-N backtest (next-open fills)")
     bt.add_argument("--start", default=None)
     bt.add_argument("--end", default=None)
     bt.add_argument("--top", type=int, default=None)
@@ -197,10 +225,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="rank_atr (default) or fixed_hold baseline",
     )
+    bt.add_argument("--capital", type=float, nargs="+", help="One or more, e.g. 20000 1000000")
+    bt.add_argument("--cost-mult", type=float, nargs="+", help="One or more, e.g. 1 1.5 2")
+    bt.add_argument("--rebalance", choices=["W-FRI", "M"], default=None)
+    bt.add_argument("--cost-mode", choices=["current", "dated"], default=None)
+    bt.add_argument("--stale-policy", choices=["error", "write_off"], default=None)
+    bt.add_argument(
+        "--max-hold-sessions", type=int, default=None, help="rank_atr time exit; 0 disables"
+    )
+    _add_reserved_flag(bt)
     bt.set_defaults(func=cmd_backtest)
 
     a = sub.add_parser("all", help="Run full pipeline")
-    a.add_argument("--force", action="store_true")
+    a.add_argument("--cached", action="store_true", help="Keep existing raw/feature files")
     a.set_defaults(func=cmd_all)
     return p
 

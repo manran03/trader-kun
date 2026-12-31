@@ -1,108 +1,103 @@
-"""Target variable construction — max 14d High upside excess over Nifty."""
+"""Executable forward labels, counted in market sessions.
+
+Signal after close[t] -> enter open[t+1] -> exit close[t+H].
+"""
 
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from config.settings import settings
-from src.utils import feature_path, load_universe, raw_index_path
+from src.utils import consensus_calendar, feature_path, load_universe, write_parquet
 
 logger = logging.getLogger(__name__)
+
+# Written by this or earlier versions; always dropped before recomputing.
+_LABEL_PREFIXES = ("target", "fwd_", "label_")
 
 
 def compute_targets(
     df: pd.DataFrame,
-    nifty_close: pd.Series,
+    calendar: pd.DatetimeIndex,
     horizon: int | None = None,
 ) -> pd.DataFrame:
     """
-    Attach primary + secondary targets.
+    Attach labels. Keeps every row, so recent rows stay available for
+    prediction (labels NaN), and running it again gives the same output.
 
-    Primary `target`:
-      max(High[t+1..t+horizon]) / Close[t] - 1  −  Nifty close return over horizon
+    target_return    close[t+H] / open[t+1] - 1
+    target_return_5d, target_return_10d   same entry, earlier exit
+    target_vol_adj   target_return / (ATR% * sqrt(H)); diagnostic only
+    target_mfe/mae   best High / worst Low over t+1..t+H versus entry
+    fwd_vol          std of daily close returns from t to t+H
+    label_ready_date session t+H, when all of the above become known
 
-    Features at t use data ≤ t; targets look forward through t+horizon.
-    Last `horizon` rows get NaN targets (dropped).
+    The cross-sectional `target` rank is added in build_master.
+
+    If the stock has no bar on the entry or exit session, the label is NaN.
+    Nothing is filled in. Stocks that stop trading therefore lose their last
+    labels: a known survivorship gap until delisting returns are available.
     """
-    horizon = horizon or settings.TARGET_HORIZON
-    out = df.copy()
-    close = out["Close"]
+    h = horizon or settings.TARGET_HORIZON
+    base = df[[c for c in df.columns if not c.startswith(_LABEL_PREFIXES)]]
+    px = base[["Open", "High", "Low", "Close"]].reindex(calendar)
 
-    nifty_fwd = (nifty_close.shift(-horizon) / nifty_close - 1).reindex(out.index)
+    entry = px["Open"].shift(-1)
+    entry = entry.where(entry > 0)
+    lab = pd.DataFrame(index=calendar)
+    lab["target_return"] = px["Close"].shift(-h) / entry - 1
+    for n in (5, 10):
+        lab[f"target_return_{n}d"] = px["Close"].shift(-n) / entry - 1
 
-    # Endpoint close return (secondary diagnostic)
-    out["fwd_return_14d"] = close.shift(-horizon) / close - 1
-    out["fwd_excess_14d"] = out["fwd_return_14d"] - nifty_fwd
+    valid = lab["target_return"].notna()
+    # rolling(h) ending at t+h covers exactly t+1..t+h
+    high = px["High"].rolling(h, min_periods=1).max().shift(-h)
+    low = px["Low"].rolling(h, min_periods=1).min().shift(-h)
+    lab["target_mfe"] = (high / entry - 1).where(valid)
+    lab["target_mae"] = (low / entry - 1).where(valid)
+    daily = px["Close"] / px["Close"].shift(1) - 1
+    lab["fwd_vol"] = daily.rolling(h, min_periods=2).std().shift(-h).where(valid)
+    lab["label_ready_date"] = pd.Series(calendar, index=calendar).shift(-h)
 
-    # Max High over the next `horizon` trading sessions
-    highs = [out["High"].shift(-k) for k in range(1, horizon + 1)]
-    future_max = pd.concat(highs, axis=1).max(axis=1)
-    out["target_max_gain"] = future_max / close - 1
-
-    # Primary: path max upside minus Nifty endpoint return (relative ranking)
-    out["target"] = out["target_max_gain"] - nifty_fwd
-
-    out["target_binary"] = (out["target"] > settings.BINARY_EXCESS_THRESHOLD).astype("float")
-    out["target_5d"] = close.shift(-5) / close - 1
-    out["target_10d"] = close.shift(-10) / close - 1
-
-    # Drop rows without complete forward window for primary target
-    out = out.iloc[:-horizon] if len(out) > horizon else out.iloc[0:0]
+    out = base.join(lab, how="left")
+    if settings.ATR_COL in out.columns:
+        scale = out[settings.ATR_COL] * np.sqrt(h)
+        out["target_vol_adj"] = out["target_return"] / scale.where(scale > 0)
     return out
 
 
-def attach_targets_to_features(force: bool = False) -> int:
+def attach_targets_to_features(force: bool = True) -> int:
     """
-    Read feature parquets, attach targets using Nifty close, overwrite feature files.
-    Idempotent if target already present unless force=True.
+    Rebuild the trading calendar and recompute labels in every feature file.
+
+    Always recomputes (`force` is accepted for older callers and ignored), so
+    labels can never be left over from an earlier definition.
     """
     settings.ensure_dirs()
-    nifty_path = raw_index_path(settings.NIFTY_TICKER)
-    if not nifty_path.exists():
-        raise FileNotFoundError(f"Nifty data missing: {nifty_path}")
+    tickers = [t for t in load_universe()["ticker"] if feature_path(t).exists()]
+    if not tickers:
+        raise FileNotFoundError("No feature files - run the features stage first")
 
-    nifty = pd.read_parquet(nifty_path)
-    nifty.index = pd.to_datetime(nifty.index)
-    nifty_close = nifty["Close"]
+    dates = {
+        t: pd.DatetimeIndex(pd.read_parquet(feature_path(t), columns=["Close"]).index)
+        for t in tickers
+    }
+    calendar = consensus_calendar(dates)
+    write_parquet(pd.DataFrame({"date": calendar}), settings.CALENDAR_PARQUET, index=False)
 
-    universe = load_universe()
-    n_ok = 0
-    for ticker in universe["ticker"]:
+    for ticker in tickers:
         path = feature_path(ticker)
-        if not path.exists():
-            continue
         df = pd.read_parquet(path)
         df.index = pd.to_datetime(df.index)
-        if "target" in df.columns and not force:
-            n_ok += 1
-            continue
-        # Need Close/High — should still be in feature file from OHLCV join
-        if "Close" not in df.columns:
-            from src.utils import raw_stock_path
+        write_parquet(compute_targets(df, calendar), path)
 
-            raw = pd.read_parquet(raw_stock_path(ticker))
-            raw.index = pd.to_datetime(raw.index)
-            df = df.join(raw[["Open", "High", "Low", "Close", "Volume"]], how="left", rsuffix="_raw")
-            for col in ["Open", "High", "Low", "Close", "Volume"]:
-                if f"{col}_raw" in df.columns and col not in df.columns:
-                    df[col] = df[f"{col}_raw"]
-                df.drop(columns=[c for c in df.columns if c.endswith("_raw")], inplace=True, errors="ignore")
-
-        try:
-            out = compute_targets(df, nifty_close)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("targets failed %s: %s", ticker, exc)
-            continue
-        out.to_parquet(path)
-        n_ok += 1
-
-    logger.info("targets attached for %d tickers", n_ok)
-    return n_ok
+    logger.info("targets attached for %d tickers, calendar ends %s", len(tickers), calendar[-1].date())
+    return len(tickers)
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    attach_targets_to_features(force=True)
+    attach_targets_to_features()

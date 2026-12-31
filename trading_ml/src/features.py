@@ -15,6 +15,7 @@ from src.utils import (
     load_universe,
     raw_index_path,
     raw_stock_path,
+    write_parquet,
 )
 
 from src import indicators as ta
@@ -80,7 +81,7 @@ def compute_base_features(df: pd.DataFrame) -> pd.DataFrame:
             ("MACDh_12_26_9", "macd_hist"),
         ):
             if src in macd.columns:
-                out[dest] = macd[src]
+                out[dest] = macd[src] / close  # rupee MACD would leak later splits
         if "macd" in out.columns and "macd_signal" in out.columns:
             out["macd_cross"] = out["macd"] - out["macd_signal"]
 
@@ -135,8 +136,8 @@ def compute_base_features(df: pd.DataFrame) -> pd.DataFrame:
 
     stoch = ta.stoch(high, low, close)
     if stoch is not None and not stoch.empty:
-        kcol = next((c for c in stoch.columns if "K" in c), None)
-        dcol = next((c for c in stoch.columns if c != kcol and "D" in c), None)
+        kcol = next((c for c in stoch.columns if c.startswith("STOCHk")), None)
+        dcol = next((c for c in stoch.columns if c.startswith("STOCHd")), None)
         if kcol:
             out["stoch_k"] = stoch[kcol]
         if dcol:
@@ -178,8 +179,8 @@ def compute_base_features(df: pd.DataFrame) -> pd.DataFrame:
 
     vwap_num = (close * volume).rolling(10).sum()
     vwap_den = volume.rolling(10).sum()
-    out["vwap_10d"] = vwap_num / vwap_den
-    out["price_vs_vwap"] = close / out["vwap_10d"] - 1
+    # Only the ratio is kept: an adjusted price *level* encodes later splits/dividends.
+    out["price_vs_vwap"] = close / (vwap_num / vwap_den) - 1
 
     # ---- 3G Pattern / structure ----
     out["dist_52w_high"] = close / high.rolling(252).max() - 1
@@ -252,8 +253,10 @@ def load_all_index_features() -> dict[str, pd.DataFrame]:
     for ticker, prefix in settings.INDEX_PREFIXES.items():
         path = raw_index_path(ticker)
         if not path.exists():
-            logger.warning("missing index raw data %s", ticker)
-            continue
+            raise FileNotFoundError(
+                f"Missing index data for {ticker} ({path}). Download it, or remove the "
+                "index from INDEXES and INDEX_PREFIXES in config/settings.py."
+            )
         ohlcv = pd.read_parquet(path)
         ohlcv.index = pd.to_datetime(ohlcv.index)
         frames[prefix] = compute_index_feature_frame(ohlcv, prefix)
@@ -292,7 +295,7 @@ def build_ticker_features(
     return feats
 
 
-def build_all_features(force: bool = False) -> int:
+def build_all_features(force: bool = True) -> int:
     """Write per-ticker feature parquets. Returns count written."""
     settings.ensure_dirs()
     universe = load_universe()
@@ -306,6 +309,7 @@ def build_all_features(force: bool = False) -> int:
         nifty_base = compute_base_features(nifty_ohlcv)
 
     n_ok = 0
+    failed: dict[str, str] = {}
     for ticker in universe["ticker"]:
         out = feature_path(ticker)
         if out.exists() and not force:
@@ -314,15 +318,17 @@ def build_all_features(force: bool = False) -> int:
         try:
             feats = build_ticker_features(ticker, index_frames=index_frames, nifty_base=nifty_base)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("features failed %s: %s", ticker, exc)
+            failed[ticker] = repr(exc)
             continue
         if feats is None or feats.empty:
             continue
-        feats.to_parquet(out)
+        write_parquet(feats, out)
         n_ok += 1
         if n_ok % 50 == 0:
             logger.info("features written for %d tickers", n_ok)
 
+    if failed:
+        raise RuntimeError(f"feature build failed for {len(failed)} tickers: {failed}")
     logger.info("feature build done: %d tickers", n_ok)
     return n_ok
 

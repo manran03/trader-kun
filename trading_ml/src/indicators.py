@@ -21,7 +21,10 @@ def rsi(close: pd.Series, length: int = 14) -> pd.Series:
     avg_gain = gain.ewm(alpha=1 / length, min_periods=length, adjust=False).mean()
     avg_loss = loss.ewm(alpha=1 / length, min_periods=length, adjust=False).mean()
     rs = avg_gain / avg_loss.replace(0, np.nan)
-    return 100 - (100 / (1 + rs))
+    out = 100 - (100 / (1 + rs))
+    # No losses: 100 if there were gains, 50 if the price never moved.
+    out = out.mask((avg_loss == 0) & (avg_gain > 0), 100.0)
+    return out.mask((avg_loss == 0) & (avg_gain == 0), 50.0)
 
 
 def atr(high: pd.Series, low: pd.Series, close: pd.Series, length: int = 14) -> pd.Series:
@@ -140,7 +143,9 @@ def mfi(high: pd.Series, low: pd.Series, close: pd.Series, volume: pd.Series, le
     pos_sum = pos.rolling(length).sum()
     neg_sum = neg.rolling(length).sum()
     ratio = pos_sum / neg_sum.replace(0, np.nan)
-    return 100 - (100 / (1 + ratio))
+    out = 100 - (100 / (1 + ratio))
+    out = out.mask((neg_sum == 0) & (pos_sum > 0), 100.0)
+    return out.mask((neg_sum == 0) & (pos_sum == 0), 50.0)
 
 
 def ad(high: pd.Series, low: pd.Series, close: pd.Series, volume: pd.Series) -> pd.Series:

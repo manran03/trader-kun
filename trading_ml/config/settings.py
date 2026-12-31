@@ -81,9 +81,20 @@ CROSS_SECTIONAL_RANK_COLS = ["return_5d", "return_21d", "rsi_14", "adx", "hvol_2
 # ---------------------------------------------------------------------------
 # Targets
 # ---------------------------------------------------------------------------
-# Primary label look-ahead (trading sessions): max High upside − Nifty return
+# Signal after close[t]; enter open[t+1]; exit close[t+TARGET_HORIZON], counted
+# in market sessions (not per-stock rows). `target` is the same-date percentile
+# rank of that return, so no benchmark is needed in the label.
 TARGET_HORIZON = 14
-BINARY_EXCESS_THRESHOLD = 0.03
+# Bump whenever label meaning changes: old panels/models are then rejected.
+LABEL_VERSION = "open_to_close_rank_v2"
+# Fewer stocks than this on a date cannot be ranked meaningfully.
+MIN_CROSS_SECTION = 30
+# A master build fails if fewer than this share of universe tickers is present.
+MIN_UNIVERSE_COVERAGE = 0.80
+# predict fails if more than this share of features is entirely missing that day.
+MAX_EMPTY_FEATURE_FRAC = 0.20
+# `predict` without --date fails if the newest data is older than this.
+MAX_DATA_AGE_DAYS = 7
 
 # ---------------------------------------------------------------------------
 # Walk-forward training
@@ -91,7 +102,6 @@ BINARY_EXCESS_THRESHOLD = 0.03
 TRAIN_MIN_YEARS = 2
 WF_START_YEAR = 2003
 WF_END_YEAR = 2025  # last val year inclusive if data exists
-PURGE_GAP_DAYS = 14  # must be >= TARGET_HORIZON (label look-ahead, trading days)
 SAMPLE_DECAY_RATE = 0.0005
 
 # ---------------------------------------------------------------------------
@@ -106,7 +116,10 @@ HOLDOUT_AS_OF = "2026-01-29"
 HOLDOUT_TEST_START = "2026-01-30"
 HOLDOUT_TEST_END = "2026-07-29"
 # Internal validation slice (inside train era only) for LGBM early stopping
-INTERNAL_VAL_CALENDAR_DAYS = 126  # ~6 months
+INTERNAL_VAL_CALENDAR_DAYS = 126  # ~4 months
+# One-shot final holdout. Evaluation, backtests and training that touch outcomes
+# on/after this date fail unless explicitly allowed.
+RESERVED_HOLDOUT_START = "2026-07-30"
 
 # Continuous / live retrain: expand window ending at as_of, save fold_YYYYMMDD
 RETRAIN_FOLDER_PREFIX = "asof_"
@@ -152,6 +165,7 @@ NON_FEATURE_COLS = {
     "target_10d",
     "fwd_return_14d",
     "fwd_excess_14d",
+    "label_ready_date",
     "fwd_return_21d",  # legacy column name if old master still present
     "Open",
     "High",
@@ -164,18 +178,55 @@ NON_FEATURE_COLS = {
 # Backtest
 # ---------------------------------------------------------------------------
 TOP_N = 10
-# "rank_atr" = weekly top-N rebalance + ATR stop + max hold (default)
-# "fixed_hold" = classic fixed HOLD_DAYS calendar exit (baseline A/B)
+# "rank_atr"   = weekly rank exit + ATR stop (max hold optional)
+# "fixed_hold" = exit at the close of session HOLD_SESSIONS (matches the label)
 EXIT_MODE = "rank_atr"
-HOLD_DAYS = 14  # used only when EXIT_MODE == "fixed_hold" (aligns with label horizon)
-MAX_HOLD_DAYS = 21  # zombie force-exit for rank_atr
-ATR_STOP_MULT = 2.0  # exit if close <= entry * (1 - ATR_STOP_MULT * atr_14)
+HOLD_SESSIONS = TARGET_HORIZON  # fixed_hold only; entry session counts as 1
+MAX_HOLD_SESSIONS = 0  # rank_atr only; 0 = no forced time exit
+EXIT_RANK = 20  # rank_atr sells when rank > EXIT_RANK (entry is rank <= TOP_N)
+ATR_STOP_MULT = 2.0  # stop = entry - mult * ATR; 0 disables
 ATR_COL = "atr_14"  # normalized ATR (ATR/Close) from feature store
-REBALANCE_FREQ = "W-FRI"  # weekly on Friday
-BROKERAGE_BPS = 10  # 0.1% each way
-STT_BPS = 10  # approx sell-side STT
-SLIPPAGE_BPS = 10  # 0.1%
+REBALANCE_FREQ = "W-FRI"  # "W-FRI" (weekly) or "M" (monthly)
+# Held stock without a bar is marked at its last close for this many sessions.
+MAX_STALE_SESSIONS = 20
+# After that: "error" (default) or "write_off" (exit at zero).
+STALE_POLICY = "error"
+SLIPPAGE_BPS = 10  # each way, applied to the fill price
 INITIAL_CAPITAL = 20000
+
+# Broker tariff: Zerodha (Kite), equity delivery, from zerodha.com/charges as
+# read on 2026-12-01. Recheck against a contract note. dp_fee is rupees per
+# stock sold per day, GST included.
+BROKER = {"name": "zerodha", "brokerage_bps": 0.0, "dp_fee": 15.34}
+COST_SCHEDULE_CSV = ROOT / "config" / "cost_schedule.csv"
+# "current" = latest rates on every date (a "would this work now?" scenario).
+# "dated"   = rates in force on each trade date; fails before the first row.
+COST_MODE = "current"
+
+
+def feature_allowlist() -> list[str]:
+    """Every column a model may use. Anything else can never enter training."""
+    cols = [f"return_{n}d" for n in RETURN_LOOKBACKS]
+    cols += [f"{s}_{n}d" for n in HIGH_LOW_LOOKBACKS for s in ("high", "low")]
+    cols += [f"price_vs_ma{n}" for n in MA_LOOKBACKS]
+    cols += ["gap", "intraday_range", "volume_change_1d", "volume_change_5d"]
+    cols += [f"volume_vs_avg{n}d" for n in VOLUME_AVG_LOOKBACKS]
+    cols += ["volume_trend"]
+    cols += [f"ema_{n}" for n in EMA_PERIODS]
+    cols += """ema_9_21_cross ema_21_50_cross ema_50_200_cross adx di_plus di_minus
+        di_diff macd macd_signal macd_hist macd_cross atr_14 atr_5 bb_upper bb_lower
+        bb_pct bb_width""".split()
+    cols += [f"hvol_{n}d" for n in HVOL_LOOKBACKS]
+    cols += "kc_upper kc_lower rsi_14 rsi_7 stoch_k stoch_d willr cci_20".split()
+    cols += [f"roc_{n}" for n in ROC_LOOKBACKS]
+    cols += """mom_10 mom_21 obv_zscore mfi_14 ad_zscore price_vs_vwap dist_52w_high
+        dist_52w_low dist_20d_high dist_20d_low price_accel streak day_of_week
+        day_of_month week_of_year month quarter is_month_end is_quarter_end is_jan
+        is_dec days_to_expiry alpha_5d alpha_21d beta_60d""".split()
+    cols += [f"{p}_{c}" for p in INDEX_PREFIXES.values() for c in INDEX_FEATURE_COLS]
+    cols += "vix_level vix_change_1d vix_change_5d vix_percentile_252d".split()
+    cols += [f"{c}_rank" for c in CROSS_SECTIONAL_RANK_COLS] + ["sector_rel_21d"]
+    return cols
 
 
 class Settings:
@@ -210,11 +261,9 @@ class Settings:
     INDEX_FEATURE_COLS = INDEX_FEATURE_COLS
     CROSS_SECTIONAL_RANK_COLS = CROSS_SECTIONAL_RANK_COLS
     TARGET_HORIZON = TARGET_HORIZON
-    BINARY_EXCESS_THRESHOLD = BINARY_EXCESS_THRESHOLD
     TRAIN_MIN_YEARS = TRAIN_MIN_YEARS
     WF_START_YEAR = WF_START_YEAR
     WF_END_YEAR = WF_END_YEAR
-    PURGE_GAP_DAYS = PURGE_GAP_DAYS
     SAMPLE_DECAY_RATE = SAMPLE_DECAY_RATE
     HOLDOUT_AS_OF = HOLDOUT_AS_OF
     HOLDOUT_TEST_START = HOLDOUT_TEST_START
@@ -228,26 +277,46 @@ class Settings:
     NON_FEATURE_COLS = NON_FEATURE_COLS
     TOP_N = TOP_N
     EXIT_MODE = EXIT_MODE
-    HOLD_DAYS = HOLD_DAYS
-    MAX_HOLD_DAYS = MAX_HOLD_DAYS
     ATR_STOP_MULT = ATR_STOP_MULT
     ATR_COL = ATR_COL
     REBALANCE_FREQ = REBALANCE_FREQ
-    BROKERAGE_BPS = BROKERAGE_BPS
-    STT_BPS = STT_BPS
     SLIPPAGE_BPS = SLIPPAGE_BPS
     INITIAL_CAPITAL = INITIAL_CAPITAL
+    CALENDAR_PARQUET = DATA_DIR / "calendar.parquet"
+    LABEL_VERSION = LABEL_VERSION
+    MIN_CROSS_SECTION = MIN_CROSS_SECTION
+    MIN_UNIVERSE_COVERAGE = MIN_UNIVERSE_COVERAGE
+    MAX_EMPTY_FEATURE_FRAC = MAX_EMPTY_FEATURE_FRAC
+    MAX_DATA_AGE_DAYS = MAX_DATA_AGE_DAYS
+    RESERVED_HOLDOUT_START = RESERVED_HOLDOUT_START
+    HOLD_SESSIONS = HOLD_SESSIONS
+    MAX_HOLD_SESSIONS = MAX_HOLD_SESSIONS
+    EXIT_RANK = EXIT_RANK
+    MAX_STALE_SESSIONS = MAX_STALE_SESSIONS
+    STALE_POLICY = STALE_POLICY
+    BROKER = BROKER
+    COST_SCHEDULE_CSV = COST_SCHEDULE_CSV
+    COST_MODE = COST_MODE
 
-    @staticmethod
-    def ensure_dirs() -> None:
+    def use_root(self, root: Path) -> None:
+        """Redirect every generated file to `root` (tests and smoke runs)."""
+        root = Path(root)
+        for name, value in vars(Settings).items():
+            if isinstance(value, Path) and value.is_relative_to(ROOT) and name not in {
+                "ROOT",
+                "COST_SCHEDULE_CSV",
+            }:
+                setattr(self, name, root / value.relative_to(ROOT))
+
+    def ensure_dirs(self) -> None:
         for d in (
-            RAW_STOCKS_DIR,
-            RAW_INDEXES_DIR,
-            FEATURES_DIR,
-            MODELS_DIR,
-            PREDICTIONS_DIR,
-            FEATURE_IMPORTANCE_DIR,
-            BACKTEST_DIR,
+            self.RAW_STOCKS_DIR,
+            self.RAW_INDEXES_DIR,
+            self.FEATURES_DIR,
+            self.MODELS_DIR,
+            self.PREDICTIONS_DIR,
+            self.FEATURE_IMPORTANCE_DIR,
+            self.BACKTEST_DIR,
         ):
             d.mkdir(parents=True, exist_ok=True)
 

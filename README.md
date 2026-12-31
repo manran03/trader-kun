@@ -8,10 +8,10 @@
 
 ## Where the code is
 
-| Branch | What's in it |
+| Where | What's in it |
 | --- | --- |
-| [`ml_trade`](https://github.com/manran03/trader-kun/tree/ml_trade) | Machine learning pipeline: LightGBM ranks stocks from a list of 491, with quarterly walk-forward testing, a realistic backtester and automated tests |
-| [`notebooks`](https://github.com/manran03/trader-kun/tree/notebooks) | Rule-based study: EMA and ADX signals, a hidden Markov regime filter, and an event-driven backtester |
+| [`trading_ml/`](trading_ml) | Machine learning pipeline: LightGBM ranks stocks from a list of 491, with quarterly walk-forward testing, a realistic backtester and automated tests |
+| [`notebooks` branch](https://github.com/manran03/trader-kun/tree/notebooks) | Rule-based study: EMA and ADX signals, a hidden Markov regime filter, and an event-driven backtester |
 
 ## Avoiding look-ahead
 
@@ -45,7 +45,7 @@ The model was retrained every quarter from January 2024 to July 2026, then compa
 - **Small accounts did much worse.** Starting with 20,000 rupees, the same strategy lost 28.7%, because some shares cost more than the money available and fixed fees weigh more.
 - **The model is unstable.** Early stopping kept between 1 and 104 trees, depending on the quarter.
 
-The stock list only includes companies that exist today. That flatters every strategy here, so treat these results as a check of the method, not as evidence of an edge. The full numbers are in [`results/`](https://github.com/manran03/trader-kun/tree/ml_trade/trading_ml/results/walk_forward_2024_2026).
+The stock list only includes companies that exist today. That flatters every strategy here, so treat these results as a check of the method, not as evidence of an edge. The full numbers are in [`results/`](trading_ml/results/walk_forward_2024_2026).
 
 ### Rule-based signals
 
@@ -60,7 +60,7 @@ The stock list only includes companies that exist today. That flatters every str
 **Machine learning pipeline** (a full download can take 1 to 3 hours or more):
 
 ```bash
-git clone -b ml_trade https://github.com/manran03/trader-kun.git
+git clone https://github.com/manran03/trader-kun.git
 cd trader-kun
 pip install -r requirements.txt
 cd trading_ml

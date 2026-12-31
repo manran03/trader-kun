@@ -10,7 +10,7 @@
 
 | Branch | What's in it |
 | --- | --- |
-| [`ml_trade`](https://github.com/manran03/trader-kun/tree/ml_trade) | Machine learning pipeline: LightGBM ranks about 460 stocks, with quarterly walk-forward testing, a realistic backtester and automated tests |
+| [`ml_trade`](https://github.com/manran03/trader-kun/tree/ml_trade) | Machine learning pipeline: LightGBM ranks stocks from a list of 491, with quarterly walk-forward testing, a realistic backtester and automated tests |
 | [`notebooks`](https://github.com/manran03/trader-kun/tree/notebooks) | Rule-based study: EMA and ADX signals, a hidden Markov regime filter, and an event-driven backtester |
 
 ## Avoiding look-ahead

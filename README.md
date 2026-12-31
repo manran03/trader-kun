@@ -55,7 +55,7 @@ The rank correlation looks encouraging, but this run doesn't prove much:
 **Machine learning pipeline** (a full download can take 1 to 3 hours or more):
 
 ```bash
-GIT_LFS_SKIP_SMUDGE=1 git clone -b ml_trade https://github.com/manran03/trader-kun.git
+git clone -b ml_trade https://github.com/manran03/trader-kun.git
 cd trader-kun
 pip install -r requirements.txt
 cd trading_ml
@@ -66,7 +66,7 @@ python main.py master
 python main.py holdout
 ```
 
-`GIT_LFS_SKIP_SMUDGE=1` skips a 787 MB data file that these steps rebuild. In PowerShell, run `$env:GIT_LFS_SKIP_SMUDGE=1` first instead.
+The data isn't stored in the repository. These steps download it from Yahoo Finance and build it.
 
 **Rule-based study:** check out the `notebooks` branch, install its `requirements.txt` and open `initial/starter.ipynb`.
 

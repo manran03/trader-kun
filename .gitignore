@@ -1,6 +1,7 @@
-# Keep only master panel in git (via LFS). Rebuild raw/features locally.
+# Data is not stored in git. Rebuild it with: python main.py download, features, targets, master
 trading_ml/data/raw/
 trading_ml/data/features/
+trading_ml/data/*.parquet
 trading_ml/models/
 trading_ml/outputs/
 
